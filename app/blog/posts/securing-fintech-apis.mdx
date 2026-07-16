@@ -1,0 +1,71 @@
+---
+title: 'Securing REST APIs in Fintech Applications'
+publishedAt: '2024-06-18'
+summary: 'A practical guide to API security patterns for banking and financial services: JWT, OAuth 2.0, rate limiting, and input validation.'
+---
+
+Financial APIs are high-value targets. A single vulnerability can expose customer PII, enable unauthorized transfers, or breach compliance obligations. Here are the security layers I apply on every fintech project.
+
+## Authentication and Authorization
+
+### JWT with Short Expiry
+
+Stateless JWTs are convenient, but long-lived tokens are a liability. In banking apps I keep access token TTL at 15 minutes and use refresh tokens with rotation. If a refresh token is used more than once, it's a signal of theft — invalidate the entire session immediately.
+
+```java
+// Spring Security JWT filter
+Claims claims = Jwts.parserBuilder()
+    .setSigningKey(signingKey)
+    .build()
+    .parseClaimsJws(token)
+    .getBody();
+
+if (claims.getExpiration().before(new Date())) {
+    throw new ExpiredJwtException("Token expired");
+}
+```
+
+### OAuth 2.0 + PKCE for SPAs
+
+For React front-ends, the Authorization Code flow with PKCE prevents authorization code interception attacks. Never store tokens in `localStorage` — use `httpOnly` cookies to mitigate XSS.
+
+### Role-Based Access Control
+
+Don't rely solely on authentication. Every API endpoint enforces RBAC at the service layer, not just the gateway.
+
+```java
+@PreAuthorize("hasRole('TRANSFER_INITIATOR') and #request.amount <= @limitService.getUserLimit(#userId)")
+public TransferResponse initiateTransfer(@PathVariable String userId, @RequestBody TransferRequest request) {
+    // ...
+}
+```
+
+## Input Validation and Sanitization
+
+Never trust client input. Use Bean Validation annotations and reject requests that fail schema checks before they reach business logic:
+
+```java
+public record TransferRequest(
+    @NotBlank @Size(min = 10, max = 34) String destinationAccount,
+    @Positive @DecimalMax("1000000.00") BigDecimal amount,
+    @NotNull Currency currency
+) {}
+```
+
+SQL injection is largely mitigated by JPA/Hibernate, but always use parameterized queries if you're writing raw SQL.
+
+## Rate Limiting and Throttling
+
+The payments API gets rate-limited per user and per IP using a sliding window algorithm backed by Redis. This prevents credential stuffing and brute-force attacks on OTP endpoints.
+
+## Audit Logging
+
+Every state-changing API call — login, transfer, profile update — gets written to an immutable audit log with user identity, timestamp, IP address, and the before/after state. This is non-negotiable for SOX and PCI-DSS compliance.
+
+## HTTPS and mTLS
+
+All external APIs enforce TLS 1.2+. For internal service-to-service communication in Kubernetes, mTLS via a service mesh (Istio) ensures that no service can impersonate another, even inside the cluster.
+
+## Conclusion
+
+Security in fintech is a layer cake, not a single control. Authentication, authorization, input validation, rate limiting, and audit logging all need to work together. Getting any one of them wrong is enough to create a reportable incident.

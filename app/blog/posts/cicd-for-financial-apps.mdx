@@ -1,0 +1,86 @@
+---
+title: 'CI/CD Pipelines for Financial Applications'
+publishedAt: '2024-07-02'
+summary: 'Building reliable, compliance-friendly CI/CD pipelines for banking software using GitHub Actions, Docker, and Kubernetes.'
+---
+
+Deploying software in a regulated industry means every release needs to be traceable, tested, and reversible. Here's how I structure CI/CD pipelines for financial applications to satisfy both engineering velocity and compliance requirements.
+
+## Pipeline Structure
+
+A typical pipeline has four stages: **Build → Test → Security Scan → Deploy**.
+
+```
+┌─────────┐    ┌──────────┐    ┌───────────────┐    ┌─────────┐
+│  Build  │───▶│   Test   │───▶│ Security Scan │───▶│ Deploy  │
+└─────────┘    └──────────┘    └───────────────┘    └─────────┘
+```
+
+No stage is skipped, even for hotfixes. The pipeline must be the only path to production.
+
+## Build Stage
+
+Docker multi-stage builds keep images lean and reproducible. The build stage compiles the Spring Boot JAR; the runtime stage copies only the JAR into a minimal JRE image:
+
+```dockerfile
+# Build stage
+FROM eclipse-temurin:21-jdk AS builder
+WORKDIR /app
+COPY . .
+RUN ./mvnw package -DskipTests
+
+# Runtime stage
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+COPY --from=builder /app/target/*.jar app.jar
+ENTRYPOINT ["java", "-jar", "app.jar"]
+```
+
+Image tags are pinned to the git commit SHA — never `latest` in production. This makes every deployment fully traceable.
+
+## Test Stage
+
+Unit, integration, and contract tests run in parallel to keep the feedback loop short. Database-dependent integration tests use Testcontainers to spin up real PostgreSQL and Kafka instances, avoiding mock drift.
+
+```java
+@Testcontainers
+class PaymentServiceIntegrationTest {
+    @Container
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
+
+    @Test
+    void shouldPersistTransactionAndPublishEvent() {
+        // ...
+    }
+}
+```
+
+## Security Scanning
+
+This is where financial pipelines differ from typical SaaS projects. Three automated checks run on every PR:
+
+1. **SAST** (Static Application Security Testing) — Semgrep scans for insecure coding patterns: hardcoded secrets, SQL injection risks, unvalidated deserialization.
+2. **Dependency audit** — OWASP Dependency-Check flags libraries with known CVEs. Anything with a CVSS score ≥ 7 blocks the build.
+3. **Container image scan** — Trivy scans the final Docker image for OS-level vulnerabilities before it's pushed to the registry.
+
+## Deployment to Kubernetes
+
+Helm charts define the Kubernetes manifests. Environment-specific values (replica counts, resource limits, secrets references) are injected at deploy time, not baked into the image.
+
+Rolling deployments with a `maxUnavailable: 0` strategy ensure zero downtime. If health checks fail on the new pods, Kubernetes automatically rolls back.
+
+```yaml
+strategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 1
+    maxUnavailable: 0
+```
+
+## Compliance and Audit Trail
+
+Every pipeline run is logged with the triggering commit, author, test results, and the deployed image digest. This forms the deployment audit trail required for change management under SOX and internal risk frameworks.
+
+## Conclusion
+
+A well-designed CI/CD pipeline isn't just about speed — in financial services it's also about control. Automated security gates and an immutable audit trail let you move fast without compromising the trust that banking customers and regulators expect.
